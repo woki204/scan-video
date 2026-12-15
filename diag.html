@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>בדיקת ניגון</title>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 12px; background: #fff; color: #111; }
+  h1 { font-size: 1.2rem; margin: 0 0 8px; }
+  button { font: inherit; font-size: 1.1rem; font-weight: 700; padding: 12px 20px; border-radius: 99px; border: 0; background: #5b3df5; color: #fff; }
+  #out { direction: ltr; text-align: left; font: 13px/1.5 monospace; margin-top: 10px; }
+  .ok { color: #0a7a3c; } .bad { color: #c0161c; } .wait { color: #8a6d00; }
+  .vids { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .vids video { width: 30vw; height: 17vw; background: #000; }
+</style>
+</head>
+<body>
+<h1>בדיקת ניגון סרטון בטלפון</h1>
+<p>לחצו על הכפתור, חכו כ-20 שניות, וצלמו מסך של כל הדף.</p>
+<button id="go">הפעלת הבדיקה</button>
+<div class="vids" id="vids"></div>
+<div id="out"></div>
+
+<script>
+const out = document.getElementById('out');
+const rows = {};
+function row(key, text, cls) {
+  if (!rows[key]) { rows[key] = document.createElement('div'); out.appendChild(rows[key]); }
+  rows[key].className = cls || '';
+  rows[key].textContent = key + ': ' + text;
+}
+function mkVideo(label, src, opts) {
+  const v = document.createElement('video');
+  v.playsInline = true; v.setAttribute('webkit-playsinline', ''); v.muted = !!opts.muted; v.preload = 'auto';
+  if (opts.cors) v.crossOrigin = 'anonymous';
+  document.getElementById('vids').appendChild(v);
+  row(label, 'starting', 'wait');
+  const t0 = Date.now();
+  const tick = setInterval(() => row(label, `rs:${v.readyState} paused:${v.paused} t:${v.currentTime.toFixed(1)} size:${v.videoWidth}x${v.videoHeight} err:${v.error ? v.error.code + ' ' + (v.error.message || '') : '-'} ${((Date.now() - t0) / 1000).toFixed(0)}s`,
+    v.error ? 'bad' : (v.currentTime > 0.5 ? 'ok' : 'wait')), 400);
+  setTimeout(() => clearInterval(tick), 30000);
+  v.src = src;
+  const p = v.play();
+  if (p) p.then(() => {}, e => row(label + ' play()', 'rejected: ' + e.name + ' ' + e.message, 'bad'));
+  return v;
+}
+
+document.getElementById('go').onclick = async () => {
+  document.getElementById('go').disabled = true;
+  row('device', navigator.userAgent);
+  // 1. unlock clip
+  mkVideo('A blank.mp4 (sound)', 'blank.mp4', { muted: false });
+
+  let item;
+  try {
+    const list = await AR.apiGet({ action: 'list' });
+    item = list.items.find(i => i.videoId) || list.items[0];
+    row('server', 'ok, items=' + list.items.length + ' video=' + (item && (item.videoId || item.videoUrl)), 'ok');
+  } catch (e) { row('server', 'FAILED ' + e.message, 'bad'); return; }
+  const id = item.videoId || AR.driveId(item.videoUrl || '');
+  const direct = 'https://drive.usercontent.google.com/download?id=' + id + '&export=download&confirm=t';
+
+  // 2. stream with CORS (what the AR player streams)
+  mkVideo('B stream+cors (muted)', direct, { muted: true, cors: true });
+  // 3. stream without CORS
+  mkVideo('C stream no-cors (muted)', direct, { muted: true });
+
+  // 4. fetch into memory, then play from memory
+  try {
+    const t0 = Date.now();
+    row('D fetch', 'downloading…', 'wait');
+    const res = await fetch(direct);
+    row('D fetch', 'status ' + res.status + ' type ' + res.headers.get('content-type') + ' len ' + res.headers.get('content-length'), res.ok ? 'wait' : 'bad');
+    const blob = await res.blob();
+    row('D fetch', `done ${blob.size} bytes type=${blob.type} in ${((Date.now() - t0) / 1000).toFixed(1)}s`, blob.size > 100000 ? 'ok' : 'bad');
+    const typed = new Blob([blob], { type: 'video/mp4' });
+    mkVideo('E memory (muted)', URL.createObjectURL(typed), { muted: true });
+    mkVideo('F memory (sound)', URL.createObjectURL(typed), { muted: false });
+  } catch (e) {
+    row('D fetch', 'FAILED ' + e.name + ' ' + e.message, 'bad');
+  }
+};
+</script>
+</body>
+</html>
