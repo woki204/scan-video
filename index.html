@@ -175,17 +175,47 @@ const dataReady = (async () => {
 })();
 dataReady.catch(() => {});
 
-// "שחרור" הנגן בתוך הלחיצה: מתחילים לנגן (עם קול) ועוצרים מיד.
-// אחרי זה הטלפון מרשה לנגן אותו אוטומטית כשהתמונה מזוהה.
+// ---------- הורדת הסרטונים מראש לזיכרון הטלפון
+// כך כשהתמונה מזוהה הסרטון כבר נמצא בטלפון ומתחיל מיד, בלי הזרמה מהדרייב.
+const videoBlobs = {};      // item.id → Promise<blob url>
+const videoProgress = {};   // item.id → 0..1
+function fetchVideo(item) {
+  if (videoBlobs[item.id]) return videoBlobs[item.id];
+  const url = directSrc(item);
+  videoBlobs[item.id] = (async () => {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const total = Number(res.headers.get('content-length')) || 0;
+    const reader = res.body.getReader();
+    const parts = []; let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value); got += value.length;
+      if (total) videoProgress[item.id] = got / total;
+      if (current === item && tracking && total) toast(`זוהתה תמונה – טוען סרטון ${Math.round(got / total * 100)}%`);
+    }
+    videoProgress[item.id] = 1;
+    return URL.createObjectURL(new Blob(parts, { type: res.headers.get('content-type') || 'video/mp4' }));
+  })();
+  return videoBlobs[item.id];
+}
+// מורידים אחד-אחד ברקע, לפי הסדר
+dataReady.then(async () => {
+  for (const it of byIndex) {
+    if (it && directSrc(it)) { try { await fetchVideo(it); } catch (e) {} }
+  }
+}).catch(() => {});
+
+// "שחרור" הנגן בתוך הלחיצה: מנגנים סרטון שקט וזעיר (עם קול) ועוצרים.
+// אחרי זה הטלפון מרשה לנגן את הנגן הזה אוטומטית, עם קול, כשהתמונה מזוהה.
 function unlockVideo() {
-  const first = byIndex.find(it => it && directSrc(it));
-  if (!first || video.dataset.src) return;
-  const src = directSrc(first);
-  video.dataset.src = src;
-  video.src = src;
+  if (video.dataset.unlocked) return;
+  video.dataset.unlocked = '1';
+  video.src = 'blank.mp4';
   video.muted = false;
   const p = video.play();
-  if (p && p.then) p.then(() => { if (!tracking) video.pause(); }).catch(() => {});
+  if (p && p.then) p.then(() => { if (!video.dataset.key) video.pause(); }).catch(() => {});
 }
 
 $('#startBtn').onclick = async () => {
@@ -194,7 +224,6 @@ $('#startBtn').onclick = async () => {
   try {
     startMsg('טוען את התמונות…');
     const mindUrl = await dataReady;
-    try { unlockVideo(); } catch (e) {}
     startMsg('מפעיל מצלמה…');
     buildScene(mindUrl);
   } catch (e) {
@@ -249,17 +278,29 @@ function onFound(i, anchor) {
     toast('לחצו על "מסך מלא" כדי לצפות בסרטון');
     return;
   }
-  if (video.dataset.src !== src) {
-    video.dataset.src = src;
-    video.src = src;
-    video.load();
-  }
-  if (video.readyState < 2) toast('זוהתה תמונה – טוען סרטון…');
-  fitPlane(plane);
   currentPlane = plane;
-  // המשטח מוצג רק כשיש כבר תמונה מהסרטון – אחרת היה נראה מלבן שחור
-  plane.setAttribute('visible', video.readyState >= 2);
-  playVideo();
+  if (video.dataset.key === item.id) {
+    // הסרטון הזה כבר בנגן – ממשיכים מאותה נקודה
+    fitPlane(plane);
+    plane.setAttribute('visible', video.readyState >= 2);
+    playVideo();
+    return;
+  }
+  plane.setAttribute('visible', false);
+  toast('זוהתה תמונה – טוען סרטון…');
+  fetchVideo(item)
+    .then(blobUrl => loadIntoPlayer(item, blobUrl, plane))
+    .catch(() => loadIntoPlayer(item, src, plane));   // אם ההורדה נכשלה – הזרמה רגילה
+}
+
+function loadIntoPlayer(item, url, plane) {
+  if (current !== item || fullscreen) return;
+  if (video.dataset.key !== item.id) {
+    video.dataset.key = item.id;
+    video.src = url;
+  }
+  fitPlane(plane);
+  if (tracking) playVideo();
 }
 
 function onLost(i, anchor) {
@@ -329,7 +370,8 @@ if (new URLSearchParams(location.search).has('debug')) {
   setInterval(() => {
     d.textContent = `ar:${scene ? 'on' : 'off'} found:${found} tracking:${tracking} ` +
       `video rs:${video.readyState} paused:${video.paused} muted:${video.muted} err:${video.error ? video.error.code : '-'} ` +
-      `size:${video.videoWidth}x${video.videoHeight} t:${video.currentTime.toFixed(1)}`;
+      `size:${video.videoWidth}x${video.videoHeight} t:${video.currentTime.toFixed(1)} ` +
+      `unlocked:${!!video.dataset.unlocked} key:${video.dataset.key || '-'} dl:${JSON.stringify(Object.values(videoProgress).map(p => Math.round(p * 100)))}`;
   }, 300);
 }
 
@@ -340,11 +382,11 @@ $('#fsBtn').onclick = () => {
   if (!current) return;
   fullscreen = true;
   const src = directSrc(current);
-  const t = video.currentTime || 0;
+  const t = video.dataset.key === current.id ? (video.currentTime || 0) : 0;
   video.pause();
   try { arSystem().pause(true); } catch (e) {}
   $('#playerTitle').textContent = current.title || '';
-  if (src && !video.error) {
+  if (src) {
     $('#stage').innerHTML = `<video controls autoplay playsinline crossorigin="anonymous"></video>`;
     const fv = $('#stage video');
     fv.src = src;
@@ -361,7 +403,7 @@ $('#fsBtn').onclick = () => {
 
 $('#closeBtn').onclick = () => {
   const fv = $('#stage video');
-  if (fv) video.currentTime = fv.currentTime || video.currentTime;
+  if (fv && current && video.dataset.key === current.id) video.currentTime = fv.currentTime || video.currentTime;
   $('#stage').innerHTML = '';
   $('#player').classList.add('hidden');
   fullscreen = false;
