@@ -62,6 +62,22 @@ document.getElementById('go').onclick = async () => {
   const id = item.videoId || AR.driveId(item.videoUrl || '');
   const direct = 'https://drive.usercontent.google.com/download?id=' + id + '&export=download&confirm=t';
 
+  // G. via the app's server (Apps Script), 4MB parts
+  (async () => {
+    try {
+      const t0 = Date.now(); const CH = 4 * 1024 * 1024; const parts = []; let start = 0, total = 1;
+      while (start < total) {
+        row('G server', `downloading ${start}/${total}`, 'wait');
+        const r = await AR.apiGet({ action: 'video', id: item.videoId, start, size: CH });
+        total = r.total; const b = AR.b64ToBytes(r.data); parts.push(b); start += b.length;
+        if (!b.length) break;
+      }
+      row('G server', `done ${start} bytes in ${((Date.now() - t0) / 1000).toFixed(1)}s`, 'ok');
+      const blob = new Blob(parts, { type: 'video/mp4' });
+      mkVideo('H server→memory (muted)', URL.createObjectURL(blob), { muted: true });
+    } catch (e) { row('G server', 'FAILED ' + e.message, 'bad'); }
+  })();
+
   // 2. stream with CORS (what the AR player streams)
   mkVideo('B stream+cors (muted)', direct, { muted: true, cors: true });
   // 3. stream without CORS
