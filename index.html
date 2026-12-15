@@ -69,7 +69,8 @@
 </head>
 <body>
 <!-- הסרטון שמוצג על גבי התמונה (טקסטורה בתוך המצלמה) -->
-<video id="arVideo" crossorigin="anonymous" playsinline webkit-playsinline loop preload="auto" style="display:none"></video>
+<video id="arVideo" crossorigin="anonymous" playsinline webkit-playsinline loop preload="auto"
+       style="position:fixed;top:0;left:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:0"></video>
 
 <div id="ar"></div>
 
@@ -112,6 +113,40 @@ let tracking = false;       // האם התמונה נראית במצלמה עכ�
 let hideTimer = null;
 let fullscreen = false;
 
+// מעביר את תמונת הסרטון אל המשטח שעל התמונה, בכל פריים
+// (לא סומכים על עדכון אוטומטי – בחלק מהטלפונים הוא לא קורה, ומתקבל מלבן שחור)
+// העתקה דרך קנבס דו-ממדי – העלאה ישירה של וידאו ל-WebGL נכשלת בחלק מהמכשירים
+let sharedTex = null;
+const frameCanvas = document.createElement('canvas');
+const frameCtx = frameCanvas.getContext('2d');
+AFRAME.registerComponent('video-surface', {
+  tick() {
+    if (!this.el.object3D.visible || video.readyState < 2 || !video.videoWidth) return;
+    const mesh = this.el.getObject3D('mesh');
+    if (!mesh) return;
+    const scale = Math.min(1, 1024 / video.videoWidth);
+    const w = Math.round(video.videoWidth * scale), h = Math.round(video.videoHeight * scale);
+    if (frameCanvas.width !== w || frameCanvas.height !== h) {
+      frameCanvas.width = w; frameCanvas.height = h;
+      if (sharedTex) { sharedTex.dispose(); sharedTex = null; }
+    }
+    frameCtx.drawImage(video, 0, 0, w, h);
+    if (!sharedTex) {
+      sharedTex = new THREE.CanvasTexture(frameCanvas);
+      sharedTex.minFilter = THREE.LinearFilter;
+      sharedTex.magFilter = THREE.LinearFilter;
+      sharedTex.generateMipmaps = false;
+      if ('colorSpace' in sharedTex) sharedTex.colorSpace = THREE.SRGBColorSpace;
+    }
+    if (mesh.material.map !== sharedTex) {
+      mesh.material.map = sharedTex;
+      mesh.material.color.set('#ffffff');
+      mesh.material.needsUpdate = true;
+    }
+    sharedTex.needsUpdate = true;
+  }
+});
+
 function startMsg(t) { $('#startMsg').textContent = t || ''; }
 function toast(t) { $('#toast').textContent = t || ''; $('#toast').classList.toggle('hidden', !t); }
 
@@ -151,7 +186,7 @@ function buildScene(mindUrl) {
   const targets = byIndex.map((it, i) => `
     <a-entity mindar-image-target="targetIndex: ${i}">
       <a-plane class="vplane" width="1" height="0.5625" position="0 0 0.01"
-               material="shader: flat; src: #arVideo; side: double" visible="false"></a-plane>
+               material="shader: flat; side: double" video-surface visible="false"></a-plane>
     </a-entity>`).join('');
   $('#ar').innerHTML = `
     <a-scene mindar-image="imageTargetSrc: ${mindUrl}; maxTrack: 1; uiLoading: no; uiScanning: no; uiError: no; filterMinCF: 0.0001; filterBeta: 0.001"
@@ -200,7 +235,9 @@ function onFound(i, anchor) {
     toast('טוען סרטון…');
   }
   fitPlane(plane);
-  plane.setAttribute('visible', true);
+  currentPlane = plane;
+  // המשטח מוצג רק כשיש כבר תמונה מהסרטון – אחרת היה נראה מלבן שחור
+  plane.setAttribute('visible', video.readyState >= 2);
   playVideo();
 }
 
@@ -234,7 +271,12 @@ async function playVideo() {
   }
 }
 
-video.addEventListener('playing', () => { if (tracking) toast(''); });
+let currentPlane = null;
+function showPlaneIfReady() {
+  if (tracking && currentPlane && video.readyState >= 2) currentPlane.setAttribute('visible', true);
+}
+video.addEventListener('loadeddata', showPlaneIfReady);
+video.addEventListener('playing', () => { showPlaneIfReady(); if (tracking) toast(''); });
 video.addEventListener('waiting', () => { if (tracking) toast('טוען סרטון…'); });
 video.addEventListener('error', () => { if (tracking) toast('לא ניתן לנגן את הסרטון כאן – נסו "מסך מלא"'); });
 
