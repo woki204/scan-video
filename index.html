@@ -70,7 +70,9 @@
 <body>
 <!-- הסרטון שמוצג על גבי התמונה (טקסטורה בתוך המצלמה) -->
 <video id="arVideo" crossorigin="anonymous" playsinline webkit-playsinline loop preload="auto"
-       style="position:fixed;top:0;left:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:0"></video>
+       style="position:fixed;top:0;left:0;width:100%;height:100%;object-fit:cover;pointer-events:none;z-index:-1"></video>
+<!-- הנגן "מוצג" מאחורי המצלמה: אייפון עוצר סרטונים שנחשבים לא נראים -->
+<button id="tapPlay" class="hidden" style="position:fixed;z-index:9;left:50%;top:50%;transform:translate(-50%,-50%);font:inherit;font-size:1.2rem;font-weight:700;border:0;border-radius:99px;padding:16px 28px;background:#fff;color:#3b2f8f;box-shadow:0 6px 24px rgba(0,0,0,.4)">▶ הקישו לניגון הסרטון</button>
 
 <div id="ar"></div>
 
@@ -158,22 +160,41 @@ function directSrc(item) {
   return null;   // יוטיוב וכו' – רק במסך מלא
 }
 
+// טוענים את הרשימה כבר עם פתיחת הדף, כדי שבלחיצה על "התחלת סריקה" נוכל לשחרר את הנגן מיד
+let listData = null;
+const dataReady = (async () => {
+  if (!AR.getApiUrl()) throw new Error('האפליקציה עוד לא הוגדרה – חסרה כתובת השרת בקובץ config.js.');
+  const list = await AR.apiGet({ action: 'list' });
+  listData = list;
+  const map = Object.fromEntries(list.items.map(i => [i.id, i]));
+  byIndex = list.mind.order.map(id => map[id] || null);
+  if (!byIndex.some(Boolean)) throw new Error('המורה עדיין לא העלה תמונות.');
+  const m = await AR.apiGet({ action: 'mind', v: list.mind.version });
+  if (!m.data) throw new Error('קובץ הזיהוי עדיין לא נבנה. בקשו מהמורה לפתוח את ממשק המורה.');
+  return URL.createObjectURL(new Blob([AR.b64ToBytes(m.data)], { type: 'application/octet-stream' }));
+})();
+dataReady.catch(() => {});
+
+// "שחרור" הנגן בתוך הלחיצה: מתחילים לנגן (עם קול) ועוצרים מיד.
+// אחרי זה הטלפון מרשה לנגן אותו אוטומטית כשהתמונה מזוהה.
+function unlockVideo() {
+  const first = byIndex.find(it => it && directSrc(it));
+  if (!first || video.dataset.src) return;
+  const src = directSrc(first);
+  video.dataset.src = src;
+  video.src = src;
+  video.muted = false;
+  const p = video.play();
+  if (p && p.then) p.then(() => { if (!tracking) video.pause(); }).catch(() => {});
+}
+
 $('#startBtn').onclick = async () => {
-  if (!AR.getApiUrl()) return startMsg('האפליקציה עוד לא הוגדרה – חסרה כתובת השרת בקובץ config.js.');
   $('#startBtn').disabled = true;
-  // "פתיחת" נגן הסרטון בזמן הלחיצה, כדי שיוכל אחר כך להתנגן אוטומטית עם קול
-  try { video.muted = false; video.play().catch(() => {}); } catch (e) {}
+  try { unlockVideo(); } catch (e) {}
   try {
     startMsg('טוען את התמונות…');
-    const list = await AR.apiGet({ action: 'list' });
-    const map = Object.fromEntries(list.items.map(i => [i.id, i]));
-    byIndex = list.mind.order.map(id => map[id] || null);
-    if (!byIndex.some(Boolean)) throw new Error('המורה עדיין לא העלה תמונות.');
-
-    const m = await AR.apiGet({ action: 'mind', v: list.mind.version });
-    if (!m.data) throw new Error('קובץ הזיהוי עדיין לא נבנה. בקשו מהמורה לפתוח את ממשק המורה.');
-    const mindUrl = URL.createObjectURL(new Blob([AR.b64ToBytes(m.data)], { type: 'application/octet-stream' }));
-
+    const mindUrl = await dataReady;
+    try { unlockVideo(); } catch (e) {}
     startMsg('מפעיל מצלמה…');
     buildScene(mindUrl);
   } catch (e) {
@@ -232,8 +253,8 @@ function onFound(i, anchor) {
     video.dataset.src = src;
     video.src = src;
     video.load();
-    toast('טוען סרטון…');
   }
+  if (video.readyState < 2) toast('זוהתה תמונה – טוען סרטון…');
   fitPlane(plane);
   currentPlane = plane;
   // המשטח מוצג רק כשיש כבר תמונה מהסרטון – אחרת היה נראה מלבן שחור
@@ -246,6 +267,7 @@ function onLost(i, anchor) {
   tracking = false;
   video.pause();
   toast('');
+  $('#tapPlay').classList.add('hidden');
   // כפתור המסך המלא נשאר עוד רגע, למקרה שהמצלמה זזה לשנייה
   hideTimer = setTimeout(() => {
     if (!tracking) { $('#fsBtn').classList.add('hidden'); $('#scanUi').classList.remove('hidden'); }
@@ -266,17 +288,28 @@ async function playVideo() {
   } catch (e) {
     // הדפדפן חסם ניגון עם קול – מנגנים בלי קול ומציעים להפעיל קול
     video.muted = true;
-    try { await video.play(); } catch (e2) {}
-    $('#soundBtn').classList.remove('hidden');
+    try {
+      await video.play();
+      $('#soundBtn').classList.remove('hidden');
+    } catch (e2) {
+      // גם בלי קול חסום (למשל מצב חיסכון בסוללה) – מבקשים הקשה
+      if (tracking) $('#tapPlay').classList.remove('hidden');
+    }
   }
 }
+
+$('#tapPlay').onclick = () => {
+  video.muted = false;
+  video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+  $('#tapPlay').classList.add('hidden');
+};
 
 let currentPlane = null;
 function showPlaneIfReady() {
   if (tracking && currentPlane && video.readyState >= 2) currentPlane.setAttribute('visible', true);
 }
 video.addEventListener('loadeddata', showPlaneIfReady);
-video.addEventListener('playing', () => { showPlaneIfReady(); if (tracking) toast(''); });
+video.addEventListener('playing', () => { showPlaneIfReady(); $('#tapPlay').classList.add('hidden'); if (tracking) toast(''); });
 video.addEventListener('waiting', () => { if (tracking) toast('טוען סרטון…'); });
 video.addEventListener('error', () => { if (tracking) toast('לא ניתן לנגן את הסרטון כאן – נסו "מסך מלא"'); });
 
@@ -285,6 +318,20 @@ $('#soundBtn').onclick = () => {
   video.play().catch(() => {});
   $('#soundBtn').classList.add('hidden');
 };
+
+// ---------- שורת אבחון (רק עם ?debug=1 בכתובת)
+if (new URLSearchParams(location.search).has('debug')) {
+  const d = document.createElement('div');
+  d.style.cssText = 'position:fixed;z-index:30;left:8px;bottom:8px;background:rgba(0,0,0,.7);color:#0f0;font:12px monospace;padding:6px 8px;border-radius:6px;direction:ltr;max-width:95vw';
+  document.body.appendChild(d);
+  let found = 0;
+  document.addEventListener('targetFound', () => found++, true);
+  setInterval(() => {
+    d.textContent = `ar:${scene ? 'on' : 'off'} found:${found} tracking:${tracking} ` +
+      `video rs:${video.readyState} paused:${video.paused} muted:${video.muted} err:${video.error ? video.error.code : '-'} ` +
+      `size:${video.videoWidth}x${video.videoHeight} t:${video.currentTime.toFixed(1)}`;
+  }, 300);
+}
 
 // ---------- מסך מלא
 function arSystem() { return scene && scene.systems['mindar-image-system']; }
