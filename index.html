@@ -255,7 +255,7 @@ $('#fsBtn').onclick = () => {
   video.pause();
   try { arSystem().pause(true); } catch (e) {}
   $('#playerTitle').textContent = current.title || '';
-  if (src) {
+  if (src && !video.error) {
     $('#stage').innerHTML = `<video controls autoplay playsinline crossorigin="anonymous"></video>`;
     const fv = $('#stage video');
     fv.src = src;
