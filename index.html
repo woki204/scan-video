@@ -29,7 +29,7 @@
   .big { font-size: 1.2rem; padding: 14px 34px; border-radius: 99px; background: #fff; color: #3b2f8f; }
   .logo { width: 96px; height: 96px; }
 
-  /* מסגרת הכוונה בזמן סריקה */
+  /* מסגרת הכוונה – מוצגת רק כשאין תמונה מזוהה */
   #scanUi { position: fixed; inset: 0; z-index: 5; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center; }
   .frame { width: 68vw; max-width: 340px; aspect-ratio: 3/4; position: relative; }
   .frame i { position: absolute; width: 40px; height: 40px; border: 4px solid #fff; border-radius: 6px; opacity: .9; }
@@ -41,33 +41,62 @@
   @keyframes scan { 0%,100% { top: 6%; } 50% { top: 92%; } }
   .hint { margin-top: 22px; color: #fff; background: rgba(0,0,0,.45); padding: 8px 16px; border-radius: 99px; font-size: 1rem; }
 
-  /* נגן הסרטון */
+  /* כפתורים מעל המצלמה */
+  .fab {
+    position: fixed; z-index: 8;
+    border: 0; border-radius: 99px; font: inherit; font-weight: 700;
+    background: rgba(255,255,255,.95); color: #1d2330;
+    padding: 10px 16px; display: flex; align-items: center; gap: 8px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.3);
+  }
+  #fsBtn { top: max(16px, env(safe-area-inset-top)); right: 16px; }
+  #fsBtn svg { width: 22px; height: 22px; }
+  #soundBtn { top: max(16px, env(safe-area-inset-top)); left: 16px; }
+  #toast {
+    position: fixed; z-index: 8; left: 50%; bottom: max(28px, env(safe-area-inset-bottom));
+    transform: translateX(-50%); color: #fff; background: rgba(0,0,0,.6);
+    padding: 8px 16px; border-radius: 99px; white-space: nowrap;
+  }
+
+  /* מסך מלא */
   #player { position: fixed; inset: 0; z-index: 20; background: #000; display: flex; flex-direction: column; }
   #player header { display: flex; align-items: center; gap: 10px; padding: 12px 14px; padding-top: max(12px, env(safe-area-inset-top)); color: #fff; }
   #player header .t { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #player .stage { flex: 1; display: flex; }
-  #player iframe, #player video { flex: 1; width: 100%; border: 0; background: #000; }
+  #player .stage { flex: 1; display: flex; min-height: 0; }
+  #player iframe, #player video { flex: 1; width: 100%; height: 100%; border: 0; background: #000; }
   #closeBtn { font-size: 1rem; padding: 10px 18px; border-radius: 99px; background: #fff; color: #1d2330; border: 0; font-weight: 700; }
 </style>
 </head>
 <body>
+<!-- הסרטון שמוצג על גבי התמונה (טקסטורה בתוך המצלמה) -->
+<video id="arVideo" crossorigin="anonymous" playsinline webkit-playsinline loop preload="auto" style="display:none"></video>
+
 <div id="ar"></div>
 
 <div id="start" class="screen">
   <img class="logo" src="icon.svg" alt="">
   <h1 id="appTitle">סרוק וצפה</h1>
-  <p>כוונו את המצלמה אל תמונה מהחוברת, והסרטון שלה ייפתח מיד.</p>
+  <p>כוונו את המצלמה אל תמונה מהחוברת, והסרטון יתחיל להתנגן בדיוק במקום התמונה.</p>
   <button class="btn big" id="startBtn">התחלת סריקה</button>
   <p id="startMsg" class="muted"></p>
 </div>
 
 <div id="scanUi" class="hidden">
   <div class="frame"><i></i><i></i><i></i><i></i></div>
-  <div class="hint" id="hint">מחפש תמונה…</div>
+  <div class="hint">מחפש תמונה…</div>
 </div>
 
+<button id="fsBtn" class="fab hidden" aria-label="צפייה במסך מלא">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>
+  </svg>
+  מסך מלא
+</button>
+<button id="soundBtn" class="fab hidden">🔈 הפעלת קול</button>
+<div id="toast" class="hidden"></div>
+
 <div id="player" class="hidden">
-  <header><span class="t" id="playerTitle"></span><button id="closeBtn">סגירה וסריקה נוספת</button></header>
+  <header><span class="t" id="playerTitle"></span><button id="closeBtn">חזרה למצלמה</button></header>
   <div class="stage" id="stage"></div>
 </div>
 
@@ -76,13 +105,29 @@ const $ = s => document.querySelector(s);
 const title = (window.APP_CONFIG && window.APP_CONFIG.APP_TITLE) || 'סרוק וצפה';
 $('#appTitle').textContent = title; document.title = title;
 
-let scene = null, byIndex = [], playing = false;
+const video = $('#arVideo');
+let scene = null, byIndex = [];
+let current = null;         // הפריט שמזוהה כרגע (או שזוהה אחרון)
+let tracking = false;       // האם התמונה נראית במצלמה עכשיו
+let hideTimer = null;
+let fullscreen = false;
 
 function startMsg(t) { $('#startMsg').textContent = t || ''; }
+function toast(t) { $('#toast').textContent = t || ''; $('#toast').classList.toggle('hidden', !t); }
+
+// כתובת לניגון ישיר של קובץ מהדרייב (מאפשרת ציור הסרטון בתוך המצלמה)
+function directSrc(item) {
+  const id = item.videoId || AR.driveId(item.videoUrl || '');
+  if (id) return 'https://drive.usercontent.google.com/download?id=' + id + '&export=download&confirm=t';
+  if (/\.(mp4|webm|m4v|mov)(\?|#|$)/i.test(item.videoUrl || '')) return item.videoUrl;
+  return null;   // יוטיוב וכו' – רק במסך מלא
+}
 
 $('#startBtn').onclick = async () => {
   if (!AR.getApiUrl()) return startMsg('האפליקציה עוד לא הוגדרה – חסרה כתובת השרת בקובץ config.js.');
   $('#startBtn').disabled = true;
+  // "פתיחת" נגן הסרטון בזמן הלחיצה, כדי שיוכל אחר כך להתנגן אוטומטית עם קול
+  try { video.muted = false; video.play().catch(() => {}); } catch (e) {}
   try {
     startMsg('טוען את התמונות…');
     const list = await AR.apiGet({ action: 'list' });
@@ -103,7 +148,11 @@ $('#startBtn').onclick = async () => {
 };
 
 function buildScene(mindUrl) {
-  const targets = byIndex.map((it, i) => `<a-entity mindar-image-target="targetIndex: ${i}"></a-entity>`).join('');
+  const targets = byIndex.map((it, i) => `
+    <a-entity mindar-image-target="targetIndex: ${i}">
+      <a-plane class="vplane" width="1" height="0.5625" position="0 0 0.01"
+               material="shader: flat; src: #arVideo; side: double" visible="false"></a-plane>
+    </a-entity>`).join('');
   $('#ar').innerHTML = `
     <a-scene mindar-image="imageTargetSrc: ${mindUrl}; maxTrack: 1; uiLoading: no; uiScanning: no; uiError: no; filterMinCF: 0.0001; filterBeta: 0.001"
              color-space="sRGB" renderer="colorManagement: true" embedded
@@ -122,33 +171,118 @@ function buildScene(mindUrl) {
     $('#startBtn').disabled = false;
   });
   scene.querySelectorAll('[mindar-image-target]').forEach((el, i) => {
-    el.addEventListener('targetFound', () => openVideo(byIndex[i]));
+    el.addEventListener('targetFound', () => onFound(i, el));
+    el.addEventListener('targetLost', () => onLost(i, el));
   });
 }
 
-function arSystem() { return scene && scene.systems['mindar-image-system']; }
-
-function openVideo(item) {
-  if (!item || playing) return;
-  playing = true;
-  if (navigator.vibrate) navigator.vibrate(60);
-  try { arSystem().pause(true); } catch (e) {}
-  const v = AR.videoEmbed(item);
-  $('#playerTitle').textContent = item.title || '';
-  $('#stage').innerHTML = v.type === 'video'
-    ? `<video src="${v.src}" controls autoplay playsinline></video>`
-    : `<iframe src="${v.src}" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe>`;
+function onFound(i, anchor) {
+  const item = byIndex[i];
+  if (!item || fullscreen) return;
+  tracking = true;
+  clearTimeout(hideTimer);
   $('#scanUi').classList.add('hidden');
-  $('#player').classList.remove('hidden');
+  $('#fsBtn').classList.remove('hidden');
+  if (navigator.vibrate && current !== item) navigator.vibrate(40);
+  current = item;
+
+  const src = directSrc(item);
+  const plane = anchor.querySelector('.vplane');
+  if (!src) {
+    plane.setAttribute('visible', false);
+    toast('לחצו על "מסך מלא" כדי לצפות בסרטון');
+    return;
+  }
+  if (video.dataset.src !== src) {
+    video.dataset.src = src;
+    video.src = src;
+    video.load();
+    toast('טוען סרטון…');
+  }
+  fitPlane(plane);
+  plane.setAttribute('visible', true);
+  playVideo();
 }
 
+function onLost(i, anchor) {
+  if (byIndex[i] !== current) return;
+  tracking = false;
+  video.pause();
+  toast('');
+  // כפתור המסך המלא נשאר עוד רגע, למקרה שהמצלמה זזה לשנייה
+  hideTimer = setTimeout(() => {
+    if (!tracking) { $('#fsBtn').classList.add('hidden'); $('#scanUi').classList.remove('hidden'); }
+  }, 2500);
+}
+
+// התאמת גובה המשטח ליחס הגובה-רוחב של הסרטון (רוחב = רוחב התמונה)
+function fitPlane(plane) {
+  const apply = () => {
+    if (video.videoWidth) plane.setAttribute('height', video.videoHeight / video.videoWidth);
+  };
+  if (video.readyState >= 1) apply(); else video.addEventListener('loadedmetadata', apply, { once: true });
+}
+
+async function playVideo() {
+  try {
+    await video.play();
+  } catch (e) {
+    // הדפדפן חסם ניגון עם קול – מנגנים בלי קול ומציעים להפעיל קול
+    video.muted = true;
+    try { await video.play(); } catch (e2) {}
+    $('#soundBtn').classList.remove('hidden');
+  }
+}
+
+video.addEventListener('playing', () => { if (tracking) toast(''); });
+video.addEventListener('waiting', () => { if (tracking) toast('טוען סרטון…'); });
+video.addEventListener('error', () => { if (tracking) toast('לא ניתן לנגן את הסרטון כאן – נסו "מסך מלא"'); });
+
+$('#soundBtn').onclick = () => {
+  video.muted = false;
+  video.play().catch(() => {});
+  $('#soundBtn').classList.add('hidden');
+};
+
+// ---------- מסך מלא
+function arSystem() { return scene && scene.systems['mindar-image-system']; }
+
+$('#fsBtn').onclick = () => {
+  if (!current) return;
+  fullscreen = true;
+  const src = directSrc(current);
+  const t = video.currentTime || 0;
+  video.pause();
+  try { arSystem().pause(true); } catch (e) {}
+  $('#playerTitle').textContent = current.title || '';
+  if (src) {
+    $('#stage').innerHTML = `<video controls autoplay playsinline crossorigin="anonymous"></video>`;
+    const fv = $('#stage video');
+    fv.src = src;
+    fv.addEventListener('loadedmetadata', () => { fv.currentTime = t; }, { once: true });
+    fv.play().catch(() => { fv.muted = true; fv.play().catch(() => {}); });
+  } else {
+    const v = AR.videoEmbed(current);
+    $('#stage').innerHTML = `<iframe src="${v.src}" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe>`;
+  }
+  ['#fsBtn', '#soundBtn', '#scanUi'].forEach(s => $(s).classList.add('hidden'));
+  toast('');
+  $('#player').classList.remove('hidden');
+};
+
 $('#closeBtn').onclick = () => {
+  const fv = $('#stage video');
+  if (fv) video.currentTime = fv.currentTime || video.currentTime;
   $('#stage').innerHTML = '';
   $('#player').classList.add('hidden');
+  fullscreen = false;
+  tracking = false;
   $('#scanUi').classList.remove('hidden');
   try { arSystem().unpause(); } catch (e) {}
-  // השהיה קצרה כדי שאותה תמונה לא תפתח שוב מיד
-  setTimeout(() => { playing = false; }, 1200);
+  // אם התמונה עדיין מול המצלמה, MindAR לא ישלח "נמצא" שוב – ממשיכים לנגן בעצמנו
+  scene.querySelectorAll('[mindar-image-target]').forEach((el, i) => {
+    if (el.object3D.visible) onFound(i, el);
+  });
 };
 </script>
 </body>
