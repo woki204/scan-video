@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ממשק מורה – סרוק וצפה</title>
+<link rel="stylesheet" href="style.css">
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script type="module">
+  // מהדר הזיהוי של MindAR – בונה את קובץ targets.mind מכל התמונות
+  import 'https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image.prod.js';
+  window.dispatchEvent(new Event('mindar-ready'));
+</script>
+</head>
+<body>
+<div class="wrap">
+  <h1>ממשק מורה</h1>
+  <p class="muted">כאן מוסיפים תמונה וסרטון. הכול נשמר אוטומטית בגוגל דרייב שלכם: הקבצים בתיקייה "AR - תמונות וסרטונים", והחיבור ביניהם בטבלת המיפוי שבאותה תיקייה.</p>
+
+  <!-- כתובת שרת חסרה -->
+  <div id="noApi" class="card hidden">
+    <h2>חסרה כתובת השרת</h2>
+    <p>הדביקו את כתובת ה-Web App של Apps Script (מסתיימת ב-<code>/exec</code>):</p>
+    <input id="apiInput" type="url" placeholder="https://script.google.com/macros/s/.../exec">
+    <div class="row" style="margin-top:10px"><button class="btn" id="apiSave">שמירה</button></div>
+  </div>
+
+  <!-- כניסה -->
+  <div id="login" class="card hidden">
+    <h2>כניסה</h2>
+    <label for="pw">סיסמת מורה</label>
+    <input id="pw" type="password" autocomplete="current-password">
+    <div class="row" style="margin-top:12px"><button class="btn" id="loginBtn">כניסה</button></div>
+    <div id="loginMsg"></div>
+  </div>
+
+  <div id="main" class="hidden">
+    <div class="card">
+      <div class="row">
+        <h2 style="margin:0">הוספת תמונה וסרטון</h2>
+        <span class="spacer"></span>
+        <a id="folderLink" target="_blank" rel="noopener">התיקייה בדרייב</a>
+        <a id="sheetLink" target="_blank" rel="noopener">טבלת המיפוי</a>
+      </div>
+
+      <label for="title">כותרת (לשימושכם)</label>
+      <input id="title" type="text" placeholder="למשל: מחזור המים – עמוד 12">
+
+      <label>התמונה שהתלמידים יסרקו</label>
+      <div class="drop" id="imgDrop">
+        <div id="imgHint">לחצו לבחירת תמונה (JPG / PNG)</div>
+        <img id="imgPreview" class="hidden" alt="">
+      </div>
+      <input id="imgFile" type="file" accept="image/*" class="hidden">
+      <p class="muted">טיפ: תמונות עשירות בפרטים וניגודיות מזוהות הכי טוב. הימנעו מתמונות כמעט ריקות או חוזרות על עצמן.</p>
+
+      <label>הסרטון שיוצג</label>
+      <div class="seg" id="videoMode">
+        <button type="button" data-mode="file" class="on">העלאת קובץ סרטון</button>
+        <button type="button" data-mode="link">קישור (יוטיוב / דרייב)</button>
+      </div>
+      <div id="videoFileBox" style="margin-top:10px">
+        <div class="drop" id="vidDrop"><span id="vidHint">לחצו לבחירת קובץ סרטון (MP4 מומלץ)</span></div>
+        <input id="vidFile" type="file" accept="video/*" class="hidden">
+      </div>
+      <div id="videoLinkBox" class="hidden" style="margin-top:10px">
+        <input id="vidUrl" type="url" placeholder="https://www.youtube.com/watch?v=...">
+      </div>
+
+      <div class="row" style="margin-top:16px">
+        <button class="btn" id="saveBtn">שמירה</button>
+        <span id="stepText" class="muted"></span>
+      </div>
+      <div class="progress hidden" id="prog"><div></div></div>
+      <div id="saveMsg"></div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <h2 style="margin:0">הפריטים שלי</h2>
+        <span class="spacer"></span>
+        <button class="btn secondary small" id="rebuildBtn">בניית קובץ הזיהוי מחדש</button>
+      </div>
+      <div id="mindState"></div>
+      <div class="items" id="items" style="margin-top:12px"></div>
+    </div>
+
+    <div class="card">
+      <h2>הקישור לתלמידים</h2>
+      <p class="muted">שלחו לתלמידים את הקישור הזה. בטלפון אפשר "להוסיף למסך הבית" והוא נפתח כמו אפליקציה.</p>
+      <div class="row"><input id="studentLink" type="text" readonly><button class="btn secondary" id="copyLink">העתקה</button></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const CHUNK = 256 * 1024 * 24;        // 6MB – חייב להיות כפולה של 256KB
+let password = sessionStorage.getItem('ar_pw') || '';
+let items = [];
+const imgCache = {};                    // id → HTMLImageElement (לבניית קובץ הזיהוי)
+let videoMode = 'file';
+let imgFile = null, vidFile = null;
+
+function show(id) { ['noApi','login','main'].forEach(x => $('#'+x).classList.toggle('hidden', x !== id)); }
+function msg(el, text, kind) { $(el).innerHTML = text ? `<div class="msg ${kind}">${text}</div>` : ''; }
+function step(text, frac) {
+  $('#stepText').textContent = text || '';
+  $('#prog').classList.toggle('hidden', frac == null);
+  if (frac != null) $('#prog > div').style.width = Math.round(frac * 100) + '%';
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+// ---------- התחלה
+async function init() {
+  if (!AR.getApiUrl()) return show('noApi');
+  if (password) {
+    try { await enter(); return; } catch (e) { password = ''; sessionStorage.removeItem('ar_pw'); }
+  }
+  show('login');
+}
+$('#apiSave').onclick = () => {
+  const v = $('#apiInput').value.trim();
+  if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(v)) return alert('הכתובת צריכה להתחיל ב-https://script.google.com/');
+  localStorage.setItem('ar_api_url', v); init();
+};
+$('#loginBtn').onclick = async () => {
+  password = $('#pw').value;
+  msg('#loginMsg', 'מתחבר…', 'warn');
+  try { await enter(); } catch (e) { msg('#loginMsg', esc(e.message), 'err'); }
+};
+$('#pw').addEventListener('keydown', e => { if (e.key === 'Enter') $('#loginBtn').click(); });
+
+async function enter() {
+  const r = await AR.apiPost({ action: 'ping', password });
+  sessionStorage.setItem('ar_pw', password);
+  $('#folderLink').href = r.folderUrl;
+  $('#sheetLink').href = r.sheetUrl;
+  const link = new URL('index.html', location.href);
+  if (!(window.APP_CONFIG.API_URL || '').startsWith('https://')) link.searchParams.set('api', AR.getApiUrl());
+  $('#studentLink').value = link.toString();
+  show('main');
+  await refresh();
+}
+$('#copyLink').onclick = () => { navigator.clipboard.writeText($('#studentLink').value); $('#copyLink').textContent = 'הועתק ✓'; };
+
+// ---------- בחירת קבצים
+$('#imgDrop').onclick = () => $('#imgFile').click();
+$('#imgFile').onchange = e => {
+  imgFile = e.target.files[0] || null;
+  if (!imgFile) return;
+  $('#imgPreview').src = URL.createObjectURL(imgFile);
+  $('#imgPreview').classList.remove('hidden');
+  $('#imgHint').classList.add('hidden');
+};
+$('#vidDrop').onclick = () => $('#vidFile').click();
+$('#vidFile').onchange = e => {
+  vidFile = e.target.files[0] || null;
+  $('#vidHint').textContent = vidFile ? `${vidFile.name} (${(vidFile.size / 1048576).toFixed(1)}MB)` : 'לחצו לבחירת קובץ סרטון (MP4 מומלץ)';
+};
+document.querySelectorAll('#videoMode button').forEach(b => b.onclick = () => {
+  videoMode = b.dataset.mode;
+  document.querySelectorAll('#videoMode button').forEach(x => x.classList.toggle('on', x === b));
+  $('#videoFileBox').classList.toggle('hidden', videoMode !== 'file');
+  $('#videoLinkBox').classList.toggle('hidden', videoMode !== 'link');
+});
+
+// ---------- העלאה
+async function resizeImage(file, max = 1024) {
+  const img = await AR.loadImage(URL.createObjectURL(file));
+  const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * s);
+  c.height = Math.round(img.naturalHeight * s);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+  return { blob, dataUrl: c.toDataURL('image/jpeg', 0.9) };
+}
+
+async function uploadVideo(file, onProgress) {
+  const { uploadUrl } = await AR.apiPost({
+    action: 'startUpload', password, name: file.name, mimeType: file.type || 'video/mp4', size: file.size
+  });
+  let start = 0, fileId = null;
+  while (start < file.size) {
+    const end = Math.min(start + CHUNK, file.size);
+    const data = AR.bufToB64(await file.slice(start, end).arrayBuffer());
+    let r, tries = 0;
+    for (;;) {
+      try { r = await AR.apiPost({ action: 'uploadChunk', password, uploadUrl, data, start, total: file.size }); break; }
+      catch (e) { if (++tries >= 3) throw e; await new Promise(res => setTimeout(res, 1500)); }
+    }
+    if (r.fileId) fileId = r.fileId;
+    start = end;
+    onProgress(start / file.size);
+  }
+  if (!fileId) throw new Error('ההעלאה הסתיימה בלי מזהה קובץ');
+  return fileId;
+}
+
+$('#saveBtn').onclick = async () => {
+  msg('#saveMsg', '');
+  const title = $('#title').value.trim();
+  const url = $('#vidUrl').value.trim();
+  if (!imgFile) return msg('#saveMsg', 'בחרו תמונה.', 'err');
+  if (videoMode === 'file' && !vidFile) return msg('#saveMsg', 'בחרו קובץ סרטון.', 'err');
+  if (videoMode === 'link' && !/^https?:\/\//.test(url)) return msg('#saveMsg', 'הדביקו קישור תקין לסרטון.', 'err');
+
+  $('#saveBtn').disabled = true;
+  try {
+    step('מעלה את התמונה לדרייב…', 0.02);
+    const { blob, dataUrl } = await resizeImage(imgFile);
+    const imgRes = await AR.apiPost({
+      action: 'uploadImage', password, name: (title || 'image') + '.jpg', mimeType: 'image/jpeg',
+      data: AR.bufToB64(await blob.arrayBuffer())
+    });
+
+    let videoId = '';
+    if (videoMode === 'file') {
+      videoId = await uploadVideo(vidFile, f => step(`מעלה את הסרטון לדרייב… ${Math.round(f * 100)}%`, f));
+    }
+
+    step('מעדכן את טבלת המיפוי…', 1);
+    const add = await AR.apiPost({
+      action: 'addItem', password, title, imageId: imgRes.fileId, videoId, videoUrl: videoMode === 'link' ? url : ''
+    });
+    imgCache[add.id] = await AR.loadImage(dataUrl);
+
+    await refresh();
+    await rebuildMind();
+
+    msg('#saveMsg', 'נשמר! התמונה והסרטון בדרייב, והם מחוברים בטבלה.' + (add.warning ? '<br>' + esc(add.warning) : ''), add.warning ? 'warn' : 'ok');
+    $('#title').value = ''; $('#vidUrl').value = ''; $('#imgFile').value = ''; $('#vidFile').value = '';
+    imgFile = vidFile = null;
+    $('#imgPreview').classList.add('hidden'); $('#imgHint').classList.remove('hidden');
+    $('#vidHint').textContent = 'לחצו לבחירת קובץ סרטון (MP4 מומלץ)';
+  } catch (e) {
+    msg('#saveMsg', 'שגיאה: ' + esc(e.message), 'err');
+  } finally {
+    step('');
+    $('#saveBtn').disabled = false;
+  }
+};
+
+// ---------- רשימה
+let mindInfo = null;
+async function refresh() {
+  const r = await AR.apiGet({ action: 'list', t: Date.now() });
+  items = r.items; mindInfo = r.mind;
+  renderMindState();
+  const box = $('#items');
+  if (!items.length) { box.innerHTML = '<p class="muted">עדיין אין פריטים.</p>'; return; }
+  box.innerHTML = items.map(it => `
+    <div class="item" data-id="${esc(it.id)}">
+      <div class="thumb"></div>
+      <div>
+        <div class="title">${esc(it.title || 'ללא כותרת')}</div>
+        <span class="badge">${it.videoId ? 'סרטון בדרייב' : (AR.youtubeId(it.videoUrl) ? 'יוטיוב' : 'קישור')}</span>
+        <a class="muted" href="${esc(it.videoId ? 'https://drive.google.com/file/d/' + it.videoId + '/view' : it.videoUrl)}" target="_blank" rel="noopener">פתיחת הסרטון</a>
+      </div>
+      <button class="btn danger small" data-del="${esc(it.id)}">מחיקה</button>
+    </div>`).join('');
+  box.querySelectorAll('[data-del]').forEach(b => b.onclick = () => removeItem(b.dataset.del));
+  for (const it of items) {
+    getItemImage(it).then(img => {
+      const el = box.querySelector(`.item[data-id="${it.id}"] .thumb`);
+      if (el) el.style.backgroundImage = `url("${img.src}")`;
+    }).catch(() => {});
+  }
+}
+
+function renderMindState() {
+  if (!items.length) return msg('#mindState', '');
+  if (mindInfo && mindInfo.upToDate) msg('#mindState', `קובץ הזיהוי מעודכן – ${items.length} תמונות מוכנות לסריקה.`, 'ok');
+  else msg('#mindState', 'קובץ הזיהוי לא מעודכן. לחצו "בניית קובץ הזיהוי מחדש".', 'warn');
+}
+
+async function getItemImage(it) {
+  if (imgCache[it.id]) return imgCache[it.id];
+  const r = await AR.apiGet({ action: 'image', id: it.imageId });
+  imgCache[it.id] = await AR.loadImage(`data:${r.mimeType};base64,${r.data}`);
+  return imgCache[it.id];
+}
+
+async function removeItem(id) {
+  const it = items.find(i => i.id === id);
+  if (!confirm(`למחוק את "${it.title || 'ללא כותרת'}"? התמונה והסרטון יועברו לאשפה בדרייב.`)) return;
+  try {
+    await AR.apiPost({ action: 'deleteItem', password, id });
+    delete imgCache[id];
+    await refresh();
+    await rebuildMind();
+  } catch (e) { alert('שגיאה: ' + e.message); }
+}
+
+// ---------- בניית קובץ הזיהוי (targets.mind)
+function mindarReady() {
+  if (window.MINDAR && window.MINDAR.IMAGE) return Promise.resolve();
+  return new Promise(r => window.addEventListener('mindar-ready', r, { once: true }));
+}
+
+async function rebuildMind() {
+  const btn = $('#rebuildBtn');
+  btn.disabled = true;
+  try {
+    if (!items.length) {
+      await AR.apiPost({ action: 'saveMind', password, data: '', order: [] });
+    } else {
+      step('טוען תמונות…', 0);
+      const imgs = [];
+      for (const it of items) imgs.push(await getItemImage(it));
+      await mindarReady();
+      const compiler = new window.MINDAR.IMAGE.Compiler();
+      await compiler.compileImageTargets(imgs, p => step(`בונה קובץ זיהוי… ${Math.round(p)}%`, p / 100));
+      const buf = await compiler.exportData();
+      step('שומר את קובץ הזיהוי בדרייב…', 1);
+      await AR.apiPost({ action: 'saveMind', password, data: AR.bufToB64(buf), order: items.map(i => i.id) });
+    }
+    await refresh();
+  } finally {
+    step('');
+    btn.disabled = false;
+  }
+}
+$('#rebuildBtn').onclick = () => rebuildMind().catch(e => alert('שגיאה: ' + e.message));
+
+init();
+</script>
+</body>
+</html>

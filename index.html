@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1d2330">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>סרוק וצפה</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-aframe.prod.js"></script>
+<style>
+  html, body { height: 100%; overflow: hidden; background: #1d2330; }
+  #ar { position: fixed; inset: 0; overflow: hidden; }
+  .screen {
+    position: fixed; inset: 0; z-index: 10;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 18px; padding: 24px; text-align: center; color: #fff;
+    background: radial-gradient(circle at 50% 30%, #3b2f8f 0%, #1d2330 70%);
+  }
+  .screen h1 { font-size: 2rem; margin: 0; }
+  .screen p { max-width: 340px; margin: 0; opacity: .85; }
+  .big { font-size: 1.2rem; padding: 14px 34px; border-radius: 99px; background: #fff; color: #3b2f8f; }
+  .logo { width: 96px; height: 96px; }
+
+  /* מסגרת הכוונה בזמן סריקה */
+  #scanUi { position: fixed; inset: 0; z-index: 5; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .frame { width: 68vw; max-width: 340px; aspect-ratio: 3/4; position: relative; }
+  .frame i { position: absolute; width: 40px; height: 40px; border: 4px solid #fff; border-radius: 6px; opacity: .9; }
+  .frame i:nth-child(1) { top: 0; right: 0; border-left: 0; border-bottom: 0; }
+  .frame i:nth-child(2) { top: 0; left: 0; border-right: 0; border-bottom: 0; }
+  .frame i:nth-child(3) { bottom: 0; right: 0; border-left: 0; border-top: 0; }
+  .frame i:nth-child(4) { bottom: 0; left: 0; border-right: 0; border-top: 0; }
+  .frame::after { content: ""; position: absolute; left: 8%; right: 8%; height: 3px; background: #8f7bff; box-shadow: 0 0 12px #8f7bff; animation: scan 2.2s ease-in-out infinite; }
+  @keyframes scan { 0%,100% { top: 6%; } 50% { top: 92%; } }
+  .hint { margin-top: 22px; color: #fff; background: rgba(0,0,0,.45); padding: 8px 16px; border-radius: 99px; font-size: 1rem; }
+
+  /* נגן הסרטון */
+  #player { position: fixed; inset: 0; z-index: 20; background: #000; display: flex; flex-direction: column; }
+  #player header { display: flex; align-items: center; gap: 10px; padding: 12px 14px; padding-top: max(12px, env(safe-area-inset-top)); color: #fff; }
+  #player header .t { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #player .stage { flex: 1; display: flex; }
+  #player iframe, #player video { flex: 1; width: 100%; border: 0; background: #000; }
+  #closeBtn { font-size: 1rem; padding: 10px 18px; border-radius: 99px; background: #fff; color: #1d2330; border: 0; font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="ar"></div>
+
+<div id="start" class="screen">
+  <img class="logo" src="icon.svg" alt="">
+  <h1 id="appTitle">סרוק וצפה</h1>
+  <p>כוונו את המצלמה אל תמונה מהחוברת, והסרטון שלה ייפתח מיד.</p>
+  <button class="btn big" id="startBtn">התחלת סריקה</button>
+  <p id="startMsg" class="muted"></p>
+</div>
+
+<div id="scanUi" class="hidden">
+  <div class="frame"><i></i><i></i><i></i><i></i></div>
+  <div class="hint" id="hint">מחפש תמונה…</div>
+</div>
+
+<div id="player" class="hidden">
+  <header><span class="t" id="playerTitle"></span><button id="closeBtn">סגירה וסריקה נוספת</button></header>
+  <div class="stage" id="stage"></div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const title = (window.APP_CONFIG && window.APP_CONFIG.APP_TITLE) || 'סרוק וצפה';
+$('#appTitle').textContent = title; document.title = title;
+
+let scene = null, byIndex = [], playing = false;
+
+function startMsg(t) { $('#startMsg').textContent = t || ''; }
+
+$('#startBtn').onclick = async () => {
+  if (!AR.getApiUrl()) return startMsg('האפליקציה עוד לא הוגדרה – חסרה כתובת השרת בקובץ config.js.');
+  $('#startBtn').disabled = true;
+  try {
+    startMsg('טוען את התמונות…');
+    const list = await AR.apiGet({ action: 'list' });
+    const map = Object.fromEntries(list.items.map(i => [i.id, i]));
+    byIndex = list.mind.order.map(id => map[id] || null);
+    if (!byIndex.some(Boolean)) throw new Error('המורה עדיין לא העלה תמונות.');
+
+    const m = await AR.apiGet({ action: 'mind', v: list.mind.version });
+    if (!m.data) throw new Error('קובץ הזיהוי עדיין לא נבנה. בקשו מהמורה לפתוח את ממשק המורה.');
+    const mindUrl = URL.createObjectURL(new Blob([AR.b64ToBytes(m.data)], { type: 'application/octet-stream' }));
+
+    startMsg('מפעיל מצלמה…');
+    buildScene(mindUrl);
+  } catch (e) {
+    startMsg(e.message);
+    $('#startBtn').disabled = false;
+  }
+};
+
+function buildScene(mindUrl) {
+  const targets = byIndex.map((it, i) => `<a-entity mindar-image-target="targetIndex: ${i}"></a-entity>`).join('');
+  $('#ar').innerHTML = `
+    <a-scene mindar-image="imageTargetSrc: ${mindUrl}; maxTrack: 1; uiLoading: no; uiScanning: no; uiError: no; filterMinCF: 0.0001; filterBeta: 0.001"
+             color-space="sRGB" renderer="colorManagement: true" embedded
+             vr-mode-ui="enabled: false" device-orientation-permission-ui="enabled: false">
+      <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
+      ${targets}
+    </a-scene>`;
+  scene = $('#ar a-scene');
+
+  scene.addEventListener('arReady', () => {
+    $('#start').classList.add('hidden');
+    $('#scanUi').classList.remove('hidden');
+  });
+  scene.addEventListener('arError', () => {
+    startMsg('לא הצלחנו לפתוח את המצלמה. אשרו גישה למצלמה בדפדפן ונסו שוב.');
+    $('#startBtn').disabled = false;
+  });
+  scene.querySelectorAll('[mindar-image-target]').forEach((el, i) => {
+    el.addEventListener('targetFound', () => openVideo(byIndex[i]));
+  });
+}
+
+function arSystem() { return scene && scene.systems['mindar-image-system']; }
+
+function openVideo(item) {
+  if (!item || playing) return;
+  playing = true;
+  if (navigator.vibrate) navigator.vibrate(60);
+  try { arSystem().pause(true); } catch (e) {}
+  const v = AR.videoEmbed(item);
+  $('#playerTitle').textContent = item.title || '';
+  $('#stage').innerHTML = v.type === 'video'
+    ? `<video src="${v.src}" controls autoplay playsinline></video>`
+    : `<iframe src="${v.src}" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe>`;
+  $('#scanUi').classList.add('hidden');
+  $('#player').classList.remove('hidden');
+}
+
+$('#closeBtn').onclick = () => {
+  $('#stage').innerHTML = '';
+  $('#player').classList.add('hidden');
+  $('#scanUi').classList.remove('hidden');
+  try { arSystem().unpause(); } catch (e) {}
+  // השהיה קצרה כדי שאותה תמונה לא תפתח שוב מיד
+  setTimeout(() => { playing = false; }, 1200);
+};
+</script>
+</body>
+</html>

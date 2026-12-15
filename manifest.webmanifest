@@ -1,0 +1,15 @@
+{
+  "name": "סרוק וצפה",
+  "short_name": "סרוק וצפה",
+  "lang": "he",
+  "dir": "rtl",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#1d2330",
+  "theme_color": "#1d2330",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
